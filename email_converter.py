@@ -7,7 +7,7 @@ Converts email HTML to formatted news articles with metadata
 import re
 import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 import sys
 import os
 import tempfile
@@ -136,25 +136,39 @@ def get_article_metadata(url, use_cache=True):
             'is_video': False
         }
 
+def safe_http_url(value):
+    if not isinstance(value, str):
+        return ''
+    try:
+        parsed = urlparse(value)
+        return value if parsed.scheme in ('http', 'https') and parsed.hostname else ''
+    except ValueError:
+        return ''
+
+
 def create_link_preview(url, title, metadata):
     """Generate HTML for link preview card"""
+    url = safe_http_url(url)
+    if not url:
+        return ''
+    image = safe_http_url(urljoin(url, metadata.get('image') or ''))
     video_badge = '<div class="play-badge"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></div>' if metadata['is_video'] else ''
     
     html = f'''<div class="link-preview">
   <div class="preview-container">
     <div class="preview-image">
-      <a href="{url}" target="_blank" rel="noopener">
-        <img src="{metadata['image']}" alt="{escape(title)}">{video_badge}
+      <a href="{escape(url, quote=True)}" target="_blank" rel="noopener">
+        <img src="{escape(image, quote=True)}" alt="{escape(title)}">{video_badge}
       </a>
     </div>
     <div class="preview-content">
       <div class="preview-title">
-        <a href="{url}" target="_blank" rel="noopener">
+        <a href="{escape(url, quote=True)}" target="_blank" rel="noopener">
           {escape(title)}
         </a>
       </div>
       <div class="preview-description">{escape(metadata['description'])}</div>
-      <div class="preview-url">{metadata['domain']}</div>
+      <div class="preview-url">{escape(metadata['domain'])}</div>
     </div>
   </div>
 </div>
@@ -167,6 +181,7 @@ def parse_email_html(html_content, use_cache=True):
     
     output_html = ''
     current_section = None
+    seen_urls = set()
     
     # Find all divs
     for div in soup.find_all('div'):
@@ -198,8 +213,10 @@ def parse_email_html(html_content, use_cache=True):
         
         # Extract links
         link = div.find('a', href=True)
-        if link and link['href'].startswith('http'):
+        if link and safe_http_url(link['href']):
             url = link['href']
+            if url in seen_urls:
+                continue
             # Normalize whitespace - replace line breaks and multiple spaces with single space
             title = ' '.join(link.get_text().split())
             
@@ -209,6 +226,7 @@ def parse_email_html(html_content, use_cache=True):
             
             if title and len(title) > 10:  # Avoid short/empty titles
                 print(f"Fetching metadata for: {title[:60]}...", file=sys.stderr)
+                seen_urls.add(url)
                 metadata = get_article_metadata(url, use_cache)
                 output_html += create_link_preview(url, title, metadata)
     
